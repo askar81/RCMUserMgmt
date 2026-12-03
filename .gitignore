@@ -1,0 +1,17 @@
+target/
+build/
+node_modules/
+dist/
+data/
+.env
+.env.*
+!.env.example
+*.iml
+.idea/
+.vscode/
+.classpath
+.project
+.settings/
+.DS_Store
+HELP.md
+.mvn/wrapper/maven-wrapper.jar

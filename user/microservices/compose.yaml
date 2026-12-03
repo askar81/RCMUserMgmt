@@ -1,0 +1,123 @@
+# RCM User Management: API gateway + identity, access and audit services, one Postgres database each.
+# Only the gateway is published (GATEWAY_PORT, default 8082); everything else stays on the internal network.
+#
+#   docker compose up -d --build        # values come from .env (see .env.example)
+
+x-service: &service
+  build:
+    context: .
+  restart: unless-stopped
+  environment: &service-env
+    RCM_INTERNAL_TOKEN: ${RCM_INTERNAL_TOKEN:?set RCM_INTERNAL_TOKEN in .env}
+    DB_HOST: postgres
+    AUDIT_URL: http://audit-service:8080
+    RCM_LEGACY_FILE: /legacy/access-store.json
+  volumes:
+    - ${LEGACY_DATA_DIR:-./import}:/legacy:ro
+  healthcheck: &service-health
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    # Failed checks don't count during start_period, and a service is healthy on its first success, so a
+    # long value only matters when startup is slow. On this memory-constrained machine JVM startup has
+    # taken up to 6 minutes; anything shorter marks the service unhealthy and blocks its dependants.
+    start_period: 600s
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?}
+      ACCESS_DB_PASSWORD: ${ACCESS_DB_PASSWORD:?}
+      AUDIT_DB_PASSWORD: ${AUDIT_DB_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  audit-service:
+    <<: *service
+    build:
+      context: .
+      args:
+        MODULE: audit-service
+    environment:
+      <<: *service-env
+      DB_NAME: audit
+      DB_USER: audit
+      DB_PASSWORD: ${AUDIT_DB_PASSWORD}
+
+  access-service:
+    <<: *service
+    build:
+      context: .
+      args:
+        MODULE: access-service
+    environment:
+      <<: *service-env
+      DB_NAME: access
+      DB_USER: access
+      DB_PASSWORD: ${ACCESS_DB_PASSWORD}
+
+  identity-service:
+    <<: *service
+    build:
+      context: .
+      args:
+        MODULE: identity-service
+    environment:
+      <<: *service-env
+      DB_NAME: identity
+      DB_USER: identity
+      DB_PASSWORD: ${IDENTITY_DB_PASSWORD}
+      ACCESS_URL: http://access-service:8080
+      CHARGE_API_URL: ${CHARGE_API_URL:-http://host.docker.internal:8080}
+      CHARGE_API_KEY: ${RCM_ACCESS_API_KEY:-rcm-dev-access-key}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      access-service:
+        condition: service_healthy
+
+  api-gateway:
+    build:
+      context: .
+      args:
+        MODULE: api-gateway
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      RCM_INTERNAL_TOKEN: ${RCM_INTERNAL_TOKEN}
+      RCM_ACCESS_API_KEY: ${RCM_ACCESS_API_KEY:-rcm-dev-access-key}
+      IDENTITY_URL: http://identity-service:8080
+      ACCESS_URL: http://access-service:8080
+      AUDIT_URL: http://audit-service:8080
+      RULES_URL: ${RULES_URL:-http://host.docker.internal:8081}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${GATEWAY_PORT:-8082}:8080"
+    healthcheck:
+      <<: *service-health
+    depends_on:
+      identity-service:
+        condition: service_healthy
+      access-service:
+        condition: service_healthy
+      audit-service:
+        condition: service_healthy
+
+volumes:
+  pgdata:

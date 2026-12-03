@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: audit-service
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:postgres}:${DB_PORT:5432}/${DB_NAME:audit}
+    username: ${DB_USER:audit}
+    password: ${DB_PASSWORD:audit}
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8080}
+
+rcm:
+  internal:
+    token: ${RCM_INTERNAL_TOKEN}
+  # Optional: the monolith's data/access-store.json, imported once when the activity table is empty.
+  legacy-file: ${RCM_LEGACY_FILE:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
